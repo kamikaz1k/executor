@@ -66,7 +66,31 @@ export const cloudflareAccountProvider = (
     listOrgApiKeys: () => Effect.succeed({ apiKeys: [] }),
     createOrgApiKey: () => forbiddenWrite,
     revokeOrgApiKey: () => forbiddenWrite,
-    listMembers: () => Effect.succeed({ members: [] }),
+    // DS patch: the console reads the current user's role off this list
+    // (react/src/lib/admin-access.ts), so an empty list greys out every
+    // admin action even for ADMIN_EMAILS. Return just the caller, with the
+    // role the server already derived from Access. The server's own admin
+    // gate is unchanged.
+    listMembers: (headers) =>
+      principalFrom(headers).pipe(
+        Effect.map((principal) => ({
+          members: principal
+            ? [
+                {
+                  id: principal.accountId,
+                  userId: principal.accountId,
+                  email: principal.email || null,
+                  name: principal.name,
+                  avatarUrl: principal.avatarUrl,
+                  role: principal.orgRole ?? "member",
+                  status: "active",
+                  lastActiveAt: null,
+                  isCurrentUser: true,
+                },
+              ]
+            : [],
+        })),
+      ),
     listRoles: () => Effect.succeed({ roles: [] }),
     inviteMember: () => forbiddenWrite,
     removeMember: () => forbiddenWrite,
