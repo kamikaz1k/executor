@@ -2106,6 +2106,105 @@ describe("tool catalog sync safety", () => {
       ),
   );
 
+  describe("shrunken remote listings", () => {
+    const FULL = ["deploy", "list", "logs", "rollback"];
+    const setup = (listed: { current: readonly string[] }) =>
+      Effect.gen(function* () {
+        const shrinkPlugin = definePlugin(() => ({
+          id: "shrink" as const,
+          remoteToolCatalog: true,
+          credentialProviders: [memoryProvider()],
+          storage: () => ({}),
+          resolveTools: () =>
+            Effect.sync(() => ({
+              tools: listed.current.map((name) => ({
+                name: ToolName.make(name),
+                description: name,
+              })),
+            })),
+          invokeTool: ({ toolRow }) => Effect.succeed({ ran: toolRow.name }),
+          extension: (ctx) => ({
+            seed: () =>
+              ctx.core.integrations.register({ slug: INTEG, description: "Vercel", config: {} }),
+          }),
+        }))();
+        const config = makeTestConfig({ plugins: [shrinkPlugin] as const });
+        const executor = yield* createExecutor(config);
+        yield* executor.shrink.seed();
+        yield* executor.connections.create({
+          owner: "org",
+          name: ConnectionName.make("main"),
+          integration: INTEG,
+          template: TEMPLATE,
+          value: "secret-token",
+        });
+        const markStale = Effect.promise(() =>
+          config.db.updateMany("connection", {
+            where: (b) => b.and(b("integration", "=", String(INTEG)), b("name", "=", "main")),
+            set: { tools_synced_at: null },
+          }),
+        );
+        const names = executor.tools
+          .list({ integration: INTEG })
+          .pipe(Effect.map((tools) => tools.map((tool) => String(tool.name)).sort()));
+        const health = executor.connections
+          .get({ owner: "org", integration: INTEG, name: ConnectionName.make("main") })
+          .pipe(Effect.map((connection) => connection?.lastHealth ?? null));
+        return { executor, markStale, names, health };
+      });
+
+    it.effect("background sync keeps the catalog when a listing drops more than half", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const listed = { current: FULL };
+          const { markStale, names, health } = yield* setup(listed);
+
+          listed.current = ["deploy"];
+          yield* markStale;
+
+          expect(yield* names).toEqual([...FULL].sort());
+          expect(yield* health).toMatchObject({
+            status: "degraded",
+            detail: expect.stringContaining("produced 1 tools for a connection with 4"),
+          });
+        }),
+      ),
+    );
+
+    it.effect("background sync accepts a listing that drops half or fewer", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const listed = { current: FULL };
+          const { markStale, names, health } = yield* setup(listed);
+
+          listed.current = ["deploy", "list"];
+          yield* markStale;
+
+          expect(yield* names).toEqual(["deploy", "list"]);
+          expect(yield* health).toBeNull();
+        }),
+      ),
+    );
+
+    it.effect("explicit refresh accepts a listing that drops more than half", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const listed = { current: FULL };
+          const { executor, names } = yield* setup(listed);
+
+          listed.current = ["deploy"];
+          yield* executor.connections.refresh({
+            owner: "org",
+            integration: INTEG,
+            name: ConnectionName.make("main"),
+          });
+
+          expect(yield* names).toEqual(["deploy"]);
+        }),
+      ),
+    );
+  });
+
   it.effect(
     "background sync clears a non-remote catalog when a plugin returns authoritative empty",
     () =>

@@ -3820,22 +3820,36 @@ export const createExecutor = <const TPlugins extends readonly AnyPlugin[] = rea
           return keptRows.map((row) => rowToTool(row as ConnectionToolRow));
         }
 
-        if (
-          mode() === "background" &&
-          runtime.plugin.remoteToolCatalog === true &&
-          result.tools.length === 0
-        ) {
+        // A background rebuild (TTL, `tools/list_changed`, an unknown-tool
+        // rejection, a config revision) that would empty a remote catalog, or
+        // drop more than half of it, keeps the existing rows instead. Remote
+        // servers have been seen returning a transient subset (Notion listed 7
+        // of 77 tools once), and replacing the catalog with it breaks every
+        // call to the missing tools until a later rebuild happens to restore
+        // them. The connection is marked degraded with the counts, and an
+        // explicit refresh still accepts the smaller list as authoritative.
+        if (mode() === "background" && runtime.plugin.remoteToolCatalog === true) {
           const keptRows = yield* core.findMany("tool", { where });
-          if (keptRows.length > 0) {
+          const newCount = result.tools.length;
+          if (keptRows.length > 0 && newCount * 2 < keptRows.length) {
             const reason =
-              "background tool sync produced an authoritative empty catalog for a connection with existing tools";
+              newCount === 0
+                ? "background tool sync produced an authoritative empty catalog for a connection with existing tools"
+                : `background tool sync produced ${newCount} tools for a connection with ${keptRows.length}; kept the existing catalog (refresh the connection to accept the smaller list)`;
             yield* stampSyncedWithHealth(reason);
-            yield* Effect.logWarning("executor tool sync preserved nonzero catalog", {
-              reason,
-              integration: String(ref.integration),
-              connection: String(ref.name),
-              existingToolCount: keptRows.length,
-            });
+            yield* Effect.logWarning(
+              newCount === 0
+                ? "executor tool sync preserved nonzero catalog"
+                : "executor tool sync preserved catalog over a shrunken listing",
+              {
+                reason,
+                integration: String(ref.integration),
+                connection: String(ref.name),
+                existingToolCount: keptRows.length,
+                listedToolCount: newCount,
+                listedTools: result.tools.map((tool: ToolDef) => String(tool.name)),
+              },
+            );
             return keptRows.map((row) => rowToTool(row as ConnectionToolRow));
           }
         }
