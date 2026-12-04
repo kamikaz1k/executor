@@ -18,6 +18,7 @@ const config: CloudflareConfig = {
   allowLocalNetwork: false,
   webBaseUrl: "https://localhost",
   enableDevAuth: false,
+  toolsSyncTtlMs: undefined,
 };
 
 describe("principalFromAccessClaims", () => {

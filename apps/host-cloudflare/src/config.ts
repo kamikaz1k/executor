@@ -49,6 +49,10 @@ export interface CloudflareEnv {
   readonly EXECUTOR_SECRET_KEY?: string;
   readonly ALLOW_LOCAL_NETWORK?: string;
   readonly VITE_PUBLIC_SITE_URL?: string;
+  /** How long an MCP integration's tool catalog stays fresh, in ms, before a
+   *  read rebuilds it. Unset keeps the SDK default (15 minutes); "off", "null"
+   *  or "false" disable time-based rebuilds. Same knob as self-host's. */
+  readonly EXECUTOR_TOOLS_SYNC_TTL_MS?: string;
   /**
    * Dev/single-user escape hatch: when "true", skip Cloudflare Access entirely
    * and treat every request as a fixed admin. For local `wrangler dev` and
@@ -74,6 +78,9 @@ export interface CloudflareConfig {
    *  static URL — the per-request origin is used instead (see RequestWebOrigin). */
   readonly webBaseUrl?: string;
   readonly enableDevAuth: boolean;
+  /** Forwarded to the SDK's `toolsSyncTtlMs`: undefined keeps its default,
+   *  null disables time-based catalog rebuilds. */
+  readonly toolsSyncTtlMs: number | null | undefined;
 }
 
 type CloudflareConfigEnv = Omit<
@@ -129,6 +136,33 @@ const resolveOrgSlug = (value: string | undefined): string => {
   return value;
 };
 
+// EXECUTOR_TOOLS_SYNC_TTL_MS, parsed the way self-host parses it
+// (apps/host-selfhost/src/config.ts): the value forwards to the SDK verbatim, so
+// `0` keeps the SDK's meaning (every catalog expired on every read), and "off",
+// "null" or "false" (any case) disable time-based re-sync. A malformed or
+// negative value refuses to boot rather than being silently ignored.
+const TOOLS_SYNC_TTL_DISABLE_TOKENS = new Set(["off", "null", "false"]);
+
+export const resolveToolsSyncTtlMs = (value: string | undefined): number | null | undefined => {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (TOOLS_SYNC_TTL_DISABLE_TOKENS.has(raw.toLowerCase())) return null;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    // oxlint-disable-next-line executor/no-try-catch-or-throw, executor/no-error-constructor -- boundary: refuse to boot on a malformed operator knob
+    throw new Error(
+      `EXECUTOR_TOOLS_SYNC_TTL_MS ${JSON.stringify(raw)} is not an exactly representable whole number of milliseconds ("off", "null" or "false" disable time-based re-sync)`,
+    );
+  }
+  if (parsed < 0) {
+    // oxlint-disable-next-line executor/no-try-catch-or-throw, executor/no-error-constructor -- boundary: refuse to boot on a malformed operator knob
+    throw new Error(
+      `EXECUTOR_TOOLS_SYNC_TTL_MS ${JSON.stringify(raw)} must not be negative (use "off" to disable time-based re-sync)`,
+    );
+  }
+  return parsed;
+};
+
 export const loadConfig = (env: CloudflareConfigEnv): CloudflareConfig => {
   const secretKey = env.EXECUTOR_SECRET_KEY?.trim();
   if (!secretKey || secretKey.length < 16) {
@@ -174,5 +208,6 @@ export const loadConfig = (env: CloudflareConfigEnv): CloudflareConfig => {
     // mirroring self-host (gated on enableDevAuth = local `wrangler dev`).
     webBaseUrl,
     enableDevAuth,
+    toolsSyncTtlMs: resolveToolsSyncTtlMs(env.EXECUTOR_TOOLS_SYNC_TTL_MS),
   };
 };

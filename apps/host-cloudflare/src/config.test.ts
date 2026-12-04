@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { parse } from "jsonc-parser";
 
-import { loadConfig } from "./config";
+import { loadConfig, resolveToolsSyncTtlMs } from "./config";
 
 type ConfigEnv = Parameters<typeof loadConfig>[0];
 
@@ -55,6 +55,34 @@ describe("loadConfig", () => {
       adminEmails: [],
       enableDevAuth: false,
     });
+  });
+});
+
+describe("EXECUTOR_TOOLS_SYNC_TTL_MS", () => {
+  const devEnv = (ttl?: string) =>
+    makeEnv({ ENABLE_DEV_AUTH: "true", EXECUTOR_TOOLS_SYNC_TTL_MS: ttl });
+
+  it("keeps the SDK default when unset or blank", () => {
+    expect(loadConfig(devEnv()).toolsSyncTtlMs).toBeUndefined();
+    expect(loadConfig(devEnv("  ")).toolsSyncTtlMs).toBeUndefined();
+  });
+
+  it("disables time-based re-sync for off, null and false in any case", () => {
+    for (const token of ["off", "null", "false", "OFF", " False "]) {
+      expect(resolveToolsSyncTtlMs(token)).toBeNull();
+    }
+    expect(loadConfig(devEnv("off")).toolsSyncTtlMs).toBeNull();
+  });
+
+  it("forwards a whole number of milliseconds, including 0", () => {
+    expect(resolveToolsSyncTtlMs("3600000")).toBe(3_600_000);
+    expect(resolveToolsSyncTtlMs("0")).toBe(0);
+  });
+
+  it("refuses malformed or negative values", () => {
+    expect(() => resolveToolsSyncTtlMs("15m")).toThrowError(/not an exactly representable/);
+    expect(() => resolveToolsSyncTtlMs("1.5")).toThrowError(/not an exactly representable/);
+    expect(() => resolveToolsSyncTtlMs("-1")).toThrowError(/must not be negative/);
   });
 });
 
